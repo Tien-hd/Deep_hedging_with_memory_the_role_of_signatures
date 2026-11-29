@@ -1,0 +1,65 @@
+{
+  "model": {
+    "S0": 100.0,
+    "K": 100.0,
+    "T": 1.0,
+    "sigma": 0.2,
+    "r": 0.0,
+    "dividends": 0,
+    "transaction_costs": 0,
+    "measure": "Q",
+    "premium": 7.965567455405804,
+    "hedging_intervals": 50
+  },
+  "data": {
+    "split_sizes": {
+      "train": 50000,
+      "validation": 10000,
+      "test": 10000
+    },
+    "root_seed": 42,
+    "split_spawn_keys": {
+      "train": [
+        0
+      ],
+      "validation": [
+        1
+      ],
+      "test": [
+        2
+      ]
+    }
+  },
+  "training": {
+    "seed": 42,
+    "optimizer": "Adam",
+    "learning_rate": 0.001,
+    "epochs": 50,
+    "batch_size": 512,
+    "device": "CPU",
+    "cpu_threads": 2,
+    "seconds": 114.2,
+    "architecture": "2-32-32-1; ReLU hidden layers; sigmoid output",
+    "parameter_count": 1185,
+    "checkpoint": "results\\week1_deep_hedging_best.pt",
+    "best_epoch": 50,
+    "best_validation_mse": 1.0096941284179688
+  },
+  "evaluation": {
+    "paths": 10000,
+    "portfolio_dtype": "float64",
+    "neural_dtype": "float32",
+    "std_ddof": 1,
+    "quantiles_percent": [
+      5,
+      50,
+      95
+    ]
+  },
+  "versions": {
+    "python": "3.11.17",
+    "numpy": "2.4.6",
+    "scipy": "1.17.1",
+    "torch": "2.15.0+cpu"
+  }
+}

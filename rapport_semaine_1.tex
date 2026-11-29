@@ -1,0 +1,424 @@
+% Compiler depuis la racine du projet :
+% pdflatex -interaction=nonstopmode -halt-on-error rapport_semaine_1.tex
+% Relancer une seconde fois pour résoudre les références croisées.
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx}
+\usepackage{microtype}
+\usepackage{placeins}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{results/week1_report/}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+\setlength{\emergencystretch}{2em}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Q}{\mathbb{Q}}
+\newcommand{\MSE}{\operatorname{MSE}}
+\newcommand{\RMSE}{\operatorname{RMSE}}
+
+\title{Couverture d'un call européen sous Black--Scholes\\
+\large Rapport de première semaine : couverture en delta et deep hedging}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-1.5em}
+
+\begin{abstract}
+Cette première semaine établit une chaîne complète de simulation et de couverture
+d'un call européen : génération de trajectoires Black--Scholes, calcul du payoff,
+gestion d'un portefeuille autofinancé, couverture analytique en delta et
+apprentissage d'une stratégie neuronale par minimisation de l'erreur quadratique
+terminale. Sur les mêmes \(10\,000\) trajectoires de test et avec 50 intervalles de
+couverture, les RMSE sont respectivement de 12,9461 sans couverture, 0,9871 pour
+le delta analytique et 1,0019 pour le deep hedging. Le réseau apprend donc une
+couverture efficace, proche du benchmark analytique, sans le surpasser dans
+cette expérience.
+\end{abstract}
+
+\section{Objectifs et périmètre}
+
+Les consignes de la semaine demandent d'implémenter une couverture en delta et
+une couverture neuronale paramétrée, d'utiliser un objectif quadratique et de
+simuler des trajectoires Black--Scholes pour une option call avec payoff terminal.
+L'étude suit le point de vue du vendeur de l'option : il reçoit une prime initiale,
+investit dans le sous-jacent et un compte de trésorerie, puis règle le payoff à
+l'échéance.
+
+
+\section{Modèle, simulation et payoff}
+
+\subsection{Dynamique du sous-jacent}
+
+On simule sous la probabilité risque-neutre \(\Q\), sans dividendes :
+\begin{equation}
+  dS_t=rS_t\,dt+\sigma S_t\,dW_t^{\Q}.
+\end{equation}
+Sur la grille \(t_i=iT/N\), avec \(\Delta t=T/N\), le schéma exact est
+\begin{equation}
+  S_{i+1}=S_i\exp\!\left[
+    \left(r-\frac{\sigma^2}{2}\right)\Delta t
+    +\sigma\sqrt{\Delta t}\,Z_i\right],
+  \qquad Z_i\overset{\mathrm{iid}}{\sim}\mathcal N(0,1).
+\end{equation}
+Ce choix évite une erreur de discrétisation de la simulation aux dates observées.
+Il ne supprime pas l'erreur due au rebalancement discret du portefeuille.
+
+\begin{table}[htbp]
+\centering
+\caption{Paramètres du cas de référence. Ces valeurs sont les choix de l'expérience.}
+\label{tab:parameters}
+\begin{tabular}{lr@{\qquad}lr}
+\toprule
+Paramètre & Valeur & Paramètre & Valeur \\
+\midrule
+Prix initial \(S_0\) & 100 & Strike \(K\) & 100 \\
+Maturité \(T\) & 1 an & Volatilité \(\sigma\) & 20\,\% \\
+Taux \(r\) & 0 & Intervalles \(N\) & 50 \\
+Dividendes & 0 & Coûts de transaction & 0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La fonction \texttt{simulate\_paths} retourne la grille et un tableau de taille
+\((M,N+1)\), contenant le prix initial. Les jeux d'apprentissage, de validation et
+de test contiennent respectivement \(50\,000\), \(10\,000\) et \(10\,000\)
+trajectoires. Ils utilisent trois flux pseudo-aléatoires distincts, obtenus par
+\texttt{SeedSequence(42).spawn(3)} ; leurs clés sont \((0)\), \((1)\) et \((2)\).
+
+Les vérifications portent sur les dimensions, les prix strictement positifs et
+finis, la présence de \(S_0\), la reproductibilité et l'identité
+\(\E_{\Q}[S_T]=S_0e^{rT}\). La moyenne terminale du jeu de test vaut 99,9323,
+contre 100 théoriquement, avec une erreur standard estimée de 0,2009.
+L'écart est donc d'environ \(-0,34\) erreur standard. Des cas à taux non nul et
+à volatilité nulle ont également été vérifiés.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{simulation_paths_and_terminal_prices.png}
+\caption{À gauche, 30 trajectoires de test ; à droite, distribution des prix
+terminaux. La ligne verticale indique la moyenne théorique.}
+\label{fig:simulation}
+\end{figure}
+
+\subsection{Payoff, prix et delta analytiques}
+
+Le payoff terminal du call est
+\begin{equation}
+  H=(S_T-K)^+=\max(S_T-K,0).
+\end{equation}
+Pour \(\tau=T-t>0\), la formule de Black--Scholes s'écrit
+\begin{align}
+ d_1&=\frac{\log(S/K)+(r+\sigma^2/2)\tau}{\sigma\sqrt{\tau}},
+ &d_2&=d_1-\sigma\sqrt{\tau},\\
+ C(t,S)&=S\Phi(d_1)-Ke^{-r\tau}\Phi(d_2),
+ &\Delta(t,S)&=\Phi(d_1),
+\end{align}
+où \(\Phi\) est la fonction de répartition normale standard. À maturité, on
+utilise directement le payoff, sans évaluer ces expressions en \(\tau=0\).
+
+Les fonctions \texttt{call\_payoff}, \texttt{bs\_call\_price} et
+\texttt{bs\_delta} sont implémentées dans le notebook. Pour des prix terminaux
+80, 100 et 120 avec \(K=100\), les payoffs obtenus sont 0, 0 et 20.
+Les valeurs initiales vérifiées sont
+\begin{equation}
+ p_0=C(0,S_0)=7{,}965567,
+ \qquad \Delta(0,S_0)=0{,}539828.
+\end{equation}
+Une vérification Monte-Carlo sur les trajectoires de test donne
+\begin{equation}
+ \widehat C=\frac1M\sum_{m=1}^{M}e^{-rT}H^{(m)}=7{,}939654,
+ \qquad \widehat{\mathrm{SE}}=0{,}129467.
+\end{equation}
+L'intervalle de confiance normal approximatif à 95\,\% est
+\([7{,}685899\,;\,8{,}193409]\). Le prix analytique se situe dans cet intervalle ;
+l'écart Monte-Carlo vaut environ \(-0,20\) erreur standard.
+
+\FloatBarrier
+\section{Portefeuille autofinancé et couverture en delta}
+
+\subsection{Comptabilité et erreur terminale}
+
+Le vendeur démarre avec \(V_0=p_0\). À la date \(t_i\), il détient
+\(\delta_i\) actions sur \([t_i,t_{i+1}]\) et place le solde en trésorerie :
+\begin{equation}
+ B_i=V_i-\delta_iS_i,
+ \qquad
+ V_{i+1}=\delta_iS_{i+1}+B_ie^{r\Delta t}.
+ \label{eq:portfolio}
+\end{equation}
+Le rééquilibrage ne crée aucun apport extérieur. L'erreur terminale, ou P\&L
+du vendeur après règlement de l'option, est
+\begin{equation}
+ \epsilon=V_N-H.
+ \label{eq:error}
+\end{equation}
+Une valeur négative indique un manque de richesse pour régler le payoff.
+Pour \(r=0\), la récurrence devient
+\begin{equation}
+ V_N=p_0+\sum_{i=0}^{N-1}\delta_i(S_{i+1}-S_i).
+\end{equation}
+La prime entre une seule fois dans la richesse initiale, et le payoff est
+soustrait une seule fois à l'échéance.
+
+Le moteur \texttt{portfolio\_value} reçoit des trajectoires de taille
+\((M,N+1)\) et des positions de taille \((M,N)\), puis retourne toute l'histoire
+de richesse. Il est écrit en PyTorch pour conserver la différentiabilité.
+Les tests vérifient la capitalisation d'un portefeuille sans actions, les
+positions constantes et l'identité des gains actualisés, notamment à un taux
+de 3\,\%. Les gradients de la MSE terminale sont comparés à leur expression
+analytique.
+
+\subsection{Stratégie analytique et fréquence de couverture}
+
+La stratégie en delta choisit \(\delta_i=\Delta(t_i,S_i)\) à chaque date de
+transaction. Elle utilise uniquement le prix courant et la maturité restante.
+Aucune position n'est calculée à l'échéance. Un test de non-anticipation vérifie
+que modifier les prix futurs ne change pas les positions antérieures.
+
+Un second échantillon de \(10\,000\) trajectoires, simulé sur 500 intervalles
+avec la graine 2027, permet de comparer différentes fréquences. On sous-échantillonne
+les mêmes trajectoires pour obtenir 10, 50, 100 et 250 intervalles. Les prix
+terminaux et payoffs sont donc identiques entre ces quatre expériences.
+
+\begin{table}[htbp]
+\centering
+\caption{Couverture analytique : effet de la fréquence, sur un même échantillon
+distinct du test principal.}
+\label{tab:frequency}
+\begin{tabular}{rrrr}
+\toprule
+Intervalles & P\&L moyen & Écart-type du P\&L & RMSE \\
+\midrule
+10  & $-0{,}005473$ & 2,084353 & 2,084256 \\
+50  & $-0{,}003668$ & 0,969918 & 0,969876 \\
+100 & $+0{,}000168$ & 0,690167 & 0,690133 \\
+250 & $-0{,}002106$ & 0,441431 & 0,441414 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{delta_rebalancing_frequency.png}
+\caption{Distributions du P\&L et dispersion selon la fréquence. La référence
+en \(1/\sqrt{N}\) illustre l'ordre de décroissance attendu, sans imposer une
+égalité numérique.}
+\label{fig:frequency}
+\end{figure}
+
+La dispersion diminue nettement lorsque la couverture devient plus fréquente.
+L'absence de réplication parfaite à fréquence finie est cohérente avec une
+stratégie qui ne peut pas se réajuster continûment. Les résultats à 50 intervalles
+de ce tableau diffèrent légèrement de ceux du test principal, car il s'agit
+d'un autre échantillon.
+
+\FloatBarrier
+\section{Deep hedging : paramétrage et apprentissage}
+
+\subsection{Réseau de stratégie}
+
+La position est paramétrée par un réseau partagé entre toutes les dates :
+\begin{equation}
+ \delta_i^{\theta}
+ = f_{\theta}\!\left(\frac{S_i}{K},\frac{T-t_i}{T}\right).
+\end{equation}
+Les entrées sont le prix normalisé et la maturité restante normalisée.
+L'architecture est
+\begin{equation}
+ \text{Linear}(2,32)\to\text{ReLU}\to\text{Linear}(32,32)
+ \to\text{ReLU}\to\text{Linear}(32,1)\to\text{Sigmoid}.
+\end{equation}
+Elle contient 1\,185 paramètres entraînables. La sigmoïde contraint les positions
+entre 0 et 1 action, choix adapté à ce premier benchmark de call. Cette
+restriction n'est pas une propriété générale du deep hedging.
+
+\subsection{Objectif quadratique et procédure}
+
+Le réseau produit les positions, puis le moteur autofinancé calcule la richesse.
+L'objectif est directement la MSE de réplication :
+\begin{equation}
+ \mathcal L(\theta)=\frac{1}{M}
+ \sum_{m=1}^{M}\left(V_N^{\theta,(m)}-H^{(m)}\right)^2.
+ \label{eq:loss}
+\end{equation}
+La prime initiale reste fixée au prix analytique. Le réseau n'apprend pas des
+étiquettes de delta : il apprend à couvrir le payoff via le P\&L terminal.
+Toutes les opérations du calcul de perte restent différentiables.
+
+\begin{table}[htbp]
+\centering
+\caption{Configuration et résultat de l'apprentissage.}
+\label{tab:training}
+\begin{tabular}{lr}
+\toprule
+Élément & Valeur \\
+\midrule
+Optimiseur & Adam \\
+Taux d'apprentissage & 0,001 \\
+Taille de lot & 512 \\
+Nombre d'époques & 50 \\
+Graine d'apprentissage & 42 \\
+Calcul & CPU, 2 threads \\
+Temps d'apprentissage mesuré & 114,2 secondes \\
+Époque retenue & 50 \\
+Meilleure MSE de validation & 1,009694 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Après chaque époque, la MSE de validation est mesurée sans mise à jour des poids.
+Le meilleur modèle est sauvegardé puis restauré avant l'évaluation sur le test.
+Le test n'intervient ni dans l'optimisation ni dans le choix du checkpoint.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.83\linewidth]{learning_curves.png}
+\caption{MSE d'apprentissage et de validation. La MSE d'apprentissage moyenne
+les pertes des lots pendant l'époque ; celle de validation utilise les poids
+en fin d'époque. Le trait vertical indique le checkpoint retenu.}
+\label{fig:learning}
+\end{figure}
+
+La MSE de validation passe de 26,9634 après la première époque à 1,0097 à la
+cinquantième. Elle présente des fluctuations intermédiaires : la sélection porte
+sur le minimum observé, et non sur une décroissance supposée monotone.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{learned_vs_analytical_delta.png}
+\caption{Positions apprises et delta analytique pour trois maturités restantes,
+sur une grille de prix entre 60 et 140. Ce diagnostic est effectué après
+l'apprentissage ; le delta analytique n'est pas une cible de la perte.}
+\label{fig:positions}
+\end{figure}
+
+Cette comparaison permet de visualiser les écarts de forme entre les stratégies,
+notamment autour du strike et à l'approche de l'échéance. La proximité visuelle
+des courbes ne remplace toutefois pas l'évaluation des erreurs terminales.
+
+\FloatBarrier
+\section{Comparaison sur le jeu de test}
+
+\subsection{Protocole commun et indicateurs}
+
+Les trois stratégies sont évaluées sur les mêmes \(10\,000\) trajectoires de
+test, avec 50 intervalles, la même prime et le même payoff :
+\begin{enumerate}
+ \item sans couverture : la prime est conservée en trésorerie ;
+ \item couverture analytique : les positions sont les deltas Black--Scholes ;
+ \item deep hedging : les positions proviennent du checkpoint sélectionné.
+\end{enumerate}
+La comptabilité des trois portefeuilles est effectuée en double précision
+(\texttt{float64}). Le réseau conserve des entrées et prédictions en
+\texttt{float32}, comme pendant l'apprentissage.
+
+Pour les erreurs \(\epsilon_m\), on rapporte
+\begin{align}
+ \overline\epsilon&=\frac1M\sum_m\epsilon_m,
+ &s_\epsilon&=\sqrt{\frac{1}{M-1}\sum_m(\epsilon_m-\overline\epsilon)^2},\\
+ \MSE&=\frac1M\sum_m\epsilon_m^2,
+ &\RMSE&=\sqrt{\MSE},
+\end{align}
+ainsi que les quantiles empiriques à 5\,\%, 50\,\% et 95\,\%.
+Les erreurs et la RMSE sont en unités monétaires, la MSE en unités monétaires
+au carré.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Erreurs terminales sur le test principal. \(q_p\) désigne le quantile
+empirique de niveau \(p\).}
+\label{tab:results}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrrrrr}
+\toprule
+Stratégie & Moyenne & Écart-type & MSE & RMSE & \(q_{5\%}\) & \(q_{50\%}\) & \(q_{95\%}\) \\
+\midrule
+Sans couverture & 0,0259 & 12,9467 & 167,6005 & 12,9461 & $-28{,}4464$ & 7,9656 & 7,9656 \\
+Delta analytique & $-0{,}0042$ & 0,9871 & 0,9744 & 0,9871 & $-1{,}6208$ & $-0{,}0008$ & 1,6122 \\
+Deep hedging & $-0{,}0072$ & 1,0019 & 1,0038 & 1,0019 & $-1{,}6538$ & $-0{,}0016$ & 1,6362 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Lecture des résultats}
+
+L'absence de couverture donne une moyenne proche de zéro, mais une dispersion
+très élevée. Cette moyenne seule ne constitue donc pas un indicateur suffisant
+de qualité. Les deux couvertures réduisent fortement l'erreur de réplication.
+La réduction de RMSE du deep hedging par rapport à l'absence de couverture est
+\begin{equation}
+ 1-\frac{1{,}0019}{12{,}9461}\simeq 92{,}3\,\%.
+\end{equation}
+Le delta analytique présente néanmoins une RMSE légèrement inférieure : celle
+du réseau est environ 1,5\,\% plus élevée sur cet échantillon. Cette différence
+est descriptive ; aucune analyse de significativité statistique n'a été menée.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{terminal_pnl_distributions.png}
+\caption{Distributions des erreurs terminales. À gauche, comparaison sur toute
+l'étendue observée ; à droite, zoom sur la plage centrale à 98\,\% des erreurs
+des deux couvertures. Certaines observations extrêmes sont hors du panneau
+de droite ; les densités sont calculées avant le zoom.}
+\label{fig:pnl}
+\end{figure}
+
+La stratégie sans couverture vérifie ici \(\epsilon=p_0-H\). Son erreur est
+égale à la prime lorsque le call expire sans valeur, ce qui explique la masse
+observée autour de 7,9656. À l'inverse, les deux stratégies de couverture ont des
+distributions beaucoup plus concentrées autour de zéro.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{portfolio_trajectories.png}
+\caption{Richesse des portefeuilles sur les trois premières trajectoires de
+test, choisies par leur indice et non par leur performance. Le point noir
+représente le payoff terminal. Le prix analytique de l'option est une référence,
+et non la richesse du portefeuille.}
+\label{fig:wealth}
+\end{figure}
+
+Les trajectoires de portefeuille montrent comment les deux couvertures suivent
+la valeur de l'option au cours du temps. L'écart final avec le payoff est
+précisément l'erreur définie par \eqref{eq:error}. Ces trois exemples illustrent
+des comportements individuels ; les statistiques du tableau~\ref{tab:results}
+portent, elles, sur l'ensemble du test.
+
+\FloatBarrier
+\section{Limites et bilan de la première semaine}
+
+Les erreurs restantes s'expliquent par plusieurs mécanismes distincts.
+Premièrement, la couverture est discrète : l'exactitude de la réplication en
+delta concerne la limite continue dans le modèle idéal. Deuxièmement, les jeux
+de données sont finis ; une seule graine d'apprentissage et un seul échantillon
+de test ne permettent pas d'établir un classement universel. Troisièmement, le
+réseau possède une capacité limitée et des positions contraintes entre 0 et 1.
+Enfin, 50 époques d'Adam et une sélection par validation ne garantissent pas
+l'atteinte du minimum global de la perte.
+
+Ces causes ne peuvent pas être isolées quantitativement par cette seule
+expérience. Les résultats ne couvrent pas non plus les coûts de transaction,
+les changements de volatilité, les dividendes ou une simulation sous la mesure
+historique. Une éventuelle poursuite du réglage doit utiliser la validation ;
+un nouveau test final est nécessaire si les résultats actuels influencent les
+choix ultérieurs.
+
+Les éléments demandés pour la première semaine sont implémentés : simulation
+Black--Scholes, payoff du call, portefeuille autofinancé, stratégie en delta et
+stratégie neuronale entraînée par minimisation quadratique de l'erreur terminale.
+Le principal résultat est qu'un petit réseau partagé apprend une couverture
+proche du benchmark analytique. Dans le cas étudié, ce dernier conserve un léger
+avantage en RMSE.
+
+\appendix
+
+\end{document}
